@@ -2,8 +2,10 @@
   "use strict";
 
   const TWEET_SELECTOR = 'article[data-testid="tweet"]';
+  const PHOTO_SELECTOR = '[data-testid="tweetPhoto"] img[src]';
   const STATUS_PATH_PATTERN = /^\/([^/]+)\/status\/(\d+)(?:\/|$)/;
   const TOAST_ID = "quick-link-copy-toast";
+  const MAX_CANVAS_SIZE = 4096;
 
   let lastNavigatedTweet = null;
   let toastTimer = null;
@@ -126,6 +128,248 @@
     }
   }
 
+  function attachedImageElements(tweet) {
+    const seen = new Set();
+
+    return Array.from(tweet.querySelectorAll(PHOTO_SELECTOR)).filter((image) => {
+      const source = image.currentSrc || image.src;
+      if (
+        image.closest(TWEET_SELECTOR) !== tweet ||
+        !isVisible(image) ||
+        !source ||
+        seen.has(source)
+      ) {
+        return false;
+      }
+
+      try {
+        const url = new URL(source, location.origin);
+        if (url.hostname !== "pbs.twimg.com" || !url.pathname.startsWith("/media/")) {
+          return false;
+        }
+      } catch {
+        return false;
+      }
+
+      seen.add(source);
+      return true;
+    });
+  }
+
+  function largeImageUrl(source) {
+    const url = new URL(source, location.origin);
+    url.protocol = "https:";
+    url.hostname = "pbs.twimg.com";
+    url.searchParams.set("name", "large");
+    return url.href;
+  }
+
+  function captureImageLayout(images) {
+    const items = images.map((image) => {
+      const rect = image.getBoundingClientRect();
+      return {
+        url: largeImageUrl(image.currentSrc || image.src),
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        objectFit: getComputedStyle(image).objectFit || "cover"
+      };
+    });
+
+    const left = Math.min(...items.map((item) => item.left));
+    const top = Math.min(...items.map((item) => item.top));
+    const right = Math.max(...items.map((item) => item.left + item.width));
+    const bottom = Math.max(...items.map((item) => item.top + item.height));
+
+    return {
+      width: right - left,
+      height: bottom - top,
+      items: items.map((item) => ({
+        ...item,
+        left: item.left - left,
+        top: item.top - top
+      }))
+    };
+  }
+
+  function sendRuntimeMessage(message) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(message, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+          return;
+        }
+
+        resolve(response);
+      });
+    });
+  }
+
+  function base64ToBlob(base64, mimeType) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+
+    return new Blob([bytes], { type: mimeType });
+  }
+
+  async function loadImageBitmap(url) {
+    const response = await sendRuntimeMessage({
+      type: "fetch-x-media",
+      url
+    });
+
+    if (!response?.ok || !response.image?.base64) {
+      throw new Error(response?.error || "Failed to retrieve the image");
+    }
+
+    const blob = base64ToBlob(response.image.base64, response.image.mimeType);
+    return createImageBitmap(blob);
+  }
+
+  function drawBitmap(context, bitmap, item, scale) {
+    const destinationX = Math.round(item.left * scale);
+    const destinationY = Math.round(item.top * scale);
+    const destinationWidth = Math.max(1, Math.round(item.width * scale));
+    const destinationHeight = Math.max(1, Math.round(item.height * scale));
+
+    if (item.objectFit === "contain") {
+      const containScale = Math.min(
+        destinationWidth / bitmap.width,
+        destinationHeight / bitmap.height
+      );
+      const width = bitmap.width * containScale;
+      const height = bitmap.height * containScale;
+      context.drawImage(
+        bitmap,
+        destinationX + (destinationWidth - width) / 2,
+        destinationY + (destinationHeight - height) / 2,
+        width,
+        height
+      );
+      return;
+    }
+
+    const sourceRatio = bitmap.width / bitmap.height;
+    const destinationRatio = destinationWidth / destinationHeight;
+    let sourceX = 0;
+    let sourceY = 0;
+    let sourceWidth = bitmap.width;
+    let sourceHeight = bitmap.height;
+
+    if (sourceRatio > destinationRatio) {
+      sourceWidth = bitmap.height * destinationRatio;
+      sourceX = (bitmap.width - sourceWidth) / 2;
+    } else {
+      sourceHeight = bitmap.width / destinationRatio;
+      sourceY = (bitmap.height - sourceHeight) / 2;
+    }
+
+    context.drawImage(
+      bitmap,
+      sourceX,
+      sourceY,
+      sourceWidth,
+      sourceHeight,
+      destinationX,
+      destinationY,
+      destinationWidth,
+      destinationHeight
+    );
+  }
+
+  function canvasToPng(canvas) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (blob) {
+          resolve(blob);
+        } else {
+          reject(new Error("Failed to create a PNG image"));
+        }
+      }, "image/png");
+    });
+  }
+
+  async function copyAttachedImages(tweet) {
+    const images = attachedImageElements(tweet);
+    if (images.length === 0) {
+      showToast("このポストに添付画像はありません", "error");
+      return;
+    }
+
+    if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+      showToast("このChromeでは画像コピーを利用できません", "error");
+      return;
+    }
+
+    const layout = captureImageLayout(images);
+    const scale = Math.max(
+      0.25,
+      Math.min(
+        window.devicePixelRatio || 1,
+        2,
+        MAX_CANVAS_SIZE / layout.width,
+        MAX_CANVAS_SIZE / layout.height
+      )
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(layout.width * scale));
+    canvas.height = Math.max(1, Math.round(layout.height * scale));
+    const context = canvas.getContext("2d", { alpha: false });
+
+    if (!context) {
+      showToast("画像を作成できませんでした", "error");
+      return;
+    }
+
+    showToast("添付画像を準備しています…");
+
+    try {
+      context.fillStyle = getComputedStyle(tweet).backgroundColor || "#000000";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+
+      const results = await Promise.allSettled(
+        layout.items.map(async (item) => ({
+          item,
+          bitmap: await loadImageBitmap(item.url)
+        }))
+      );
+      let drawnImages = 0;
+
+      for (const result of results) {
+        if (result.status !== "fulfilled") {
+          console.error("[Quick Link Copy] Failed to load an attached image", result.reason);
+          continue;
+        }
+
+        drawBitmap(context, result.value.bitmap, result.value.item, scale);
+        result.value.bitmap.close();
+        drawnImages += 1;
+      }
+
+      if (drawnImages === 0) {
+        throw new Error("No attached images could be loaded");
+      }
+
+      const png = await canvasToPng(canvas);
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": png })
+      ]);
+      showToast(
+        images.length > 1
+          ? `${drawnImages}枚の添付画像をコピーしました`
+          : "添付画像をコピーしました"
+      );
+    } catch (error) {
+      console.error("[Quick Link Copy] Failed to copy attached images", error);
+      showToast("添付画像をコピーできませんでした", "error");
+    }
+  }
+
   function showToast(message, kind = "success") {
     let toast = document.getElementById(TOAST_ID);
     if (!toast) {
@@ -193,7 +437,6 @@
       }
 
       if (
-        event.key.toLowerCase() !== "c" ||
         event.ctrlKey ||
         event.metaKey ||
         event.altKey ||
@@ -203,14 +446,28 @@
         return;
       }
 
+      const shortcut = event.key.toLowerCase();
+      if (shortcut !== "c" && shortcut !== "p") {
+        return;
+      }
+
       const tweet = findSelectedTweet();
-      if (!tweet || !permalinkFromTweet(tweet)) {
+      if (!tweet) {
+        return;
+      }
+
+      if (shortcut === "c" && !permalinkFromTweet(tweet)) {
         return;
       }
 
       event.preventDefault();
       event.stopImmediatePropagation();
-      void copySelectedPermalink();
+
+      if (shortcut === "c") {
+        void copySelectedPermalink();
+      } else {
+        void copyAttachedImages(tweet);
+      }
     },
     true
   );

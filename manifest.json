@@ -1,11 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Quick Link Copy for X",
-  "version": "1.0.0",
-  "description": "Press C to copy the permalink of the post selected with J/K on X.",
+  "version": "1.1.0",
+  "description": "Copy the permalink or attached images of the post selected with J/K on X.",
   "permissions": [
     "clipboardWrite"
   ],
+  "host_permissions": [
+    "https://pbs.twimg.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "content_scripts": [
     {
       "matches": [
