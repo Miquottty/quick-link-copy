@@ -3,6 +3,12 @@
 
   const TWEET_SELECTOR = 'article[data-testid="tweet"]';
   const PHOTO_SELECTOR = '[data-testid="tweetPhoto"] img[src]';
+  const BOOKMARK_SELECTOR =
+    'button[data-testid="bookmark"], button[data-testid="removeBookmark"]';
+  const COPY_BUTTON_ATTRIBUTE = "data-quick-link-copy-button";
+  const COPY_SLOT_ATTRIBUTE = "data-quick-link-copy-slot";
+  const IMAGE_BUTTON_ATTRIBUTE = "data-quick-link-copy-image-button";
+  const IMAGE_SLOT_ATTRIBUTE = "data-quick-link-copy-image-slot";
   const STATUS_PATH_PATTERN = /^\/([^/]+)\/status\/(\d+)(?:\/|$)/;
   const TOAST_ID = "quick-link-copy-toast";
   const MAX_CANVAS_SIZE = 4096;
@@ -445,8 +451,7 @@
     }, 1600);
   }
 
-  async function copySelectedPermalink() {
-    const tweet = findSelectedTweet();
+  async function copyPermalinkForTweet(tweet) {
     const permalink = tweet ? permalinkFromTweet(tweet) : null;
 
     if (!permalink) {
@@ -461,6 +466,205 @@
       console.error("[Quick Link Copy] Failed to copy permalink", error);
       showToast("リンクをコピーできませんでした", "error");
     }
+  }
+
+  async function copySelectedPermalink() {
+    await copyPermalinkForTweet(findSelectedTweet());
+  }
+
+  function replaceWithLinkIcon(button) {
+    let svg = button.querySelector("svg");
+    if (!svg) {
+      svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("width", "20");
+      svg.setAttribute("height", "20");
+      button.replaceChildren(svg);
+    }
+
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.fill = "none";
+    svg.style.stroke = "currentColor";
+
+    const upperLink = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    upperLink.setAttribute(
+      "d",
+      "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
+    );
+    const lowerLink = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    lowerLink.setAttribute(
+      "d",
+      "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
+    );
+    svg.replaceChildren(upperLink, lowerLink);
+  }
+
+  function replaceWithImageIcon(button) {
+    let svg = button.querySelector("svg");
+    if (!svg) {
+      svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("width", "20");
+      svg.setAttribute("height", "20");
+      button.replaceChildren(svg);
+    }
+
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.fill = "none";
+    svg.style.stroke = "currentColor";
+
+    const frame = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    frame.setAttribute("x", "3");
+    frame.setAttribute("y", "4");
+    frame.setAttribute("width", "18");
+    frame.setAttribute("height", "16");
+    frame.setAttribute("rx", "2");
+    const sun = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    sun.setAttribute("cx", "8.5");
+    sun.setAttribute("cy", "9.5");
+    sun.setAttribute("r", "1.5");
+    const landscape = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    landscape.setAttribute("d", "m21 15-5-5L5 20");
+    svg.replaceChildren(frame, sun, landscape);
+  }
+
+  function customizeActionButton(button, attribute, label, replaceIcon, onClick) {
+    button.removeAttribute("data-testid");
+    button.removeAttribute("aria-describedby");
+    button.removeAttribute("aria-expanded");
+    button.removeAttribute("aria-haspopup");
+    button.removeAttribute("aria-pressed");
+    button.setAttribute(attribute, "");
+    button.setAttribute("aria-label", label);
+    button.setAttribute("title", label);
+    button.setAttribute("type", "button");
+    replaceIcon(button);
+
+    button.addEventListener("mousedown", (event) => {
+      event.stopPropagation();
+    });
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onClick();
+    });
+  }
+
+  function cloneActionSlot(bookmarkSlot, slotAttribute) {
+    const slot = bookmarkSlot.cloneNode(true);
+    slot.setAttribute(slotAttribute, "");
+    slot.querySelectorAll("[data-testid]").forEach((element) => {
+      element.removeAttribute("data-testid");
+    });
+    slot.querySelectorAll("[id]").forEach((element) => {
+      element.removeAttribute("id");
+    });
+
+    const button = slot.matches("button") ? slot : slot.querySelector("button");
+    return button ? { slot, button } : null;
+  }
+
+  function ownSlot(tweet, attribute) {
+    return Array.from(tweet.querySelectorAll(`[${attribute}]`)).find(
+      (slot) => slot.closest(TWEET_SELECTOR) === tweet
+    );
+  }
+
+  function addCopyButton(tweet) {
+    const bookmarkButton = Array.from(tweet.querySelectorAll(BOOKMARK_SELECTOR)).find(
+      (button) => button.closest(TWEET_SELECTOR) === tweet
+    );
+    if (!bookmarkButton) {
+      return;
+    }
+
+    const actionGroup = bookmarkButton.closest('[role="group"]');
+    if (!actionGroup || actionGroup.closest(TWEET_SELECTOR) !== tweet) {
+      return;
+    }
+
+    let bookmarkSlot = bookmarkButton;
+    while (bookmarkSlot.parentElement && bookmarkSlot.parentElement !== actionGroup) {
+      bookmarkSlot = bookmarkSlot.parentElement;
+    }
+
+    if (bookmarkSlot.parentElement !== actionGroup) {
+      return;
+    }
+
+    let imageSlot = ownSlot(tweet, IMAGE_SLOT_ATTRIBUTE);
+    if (!ownSlot(tweet, COPY_SLOT_ATTRIBUTE)) {
+      const copyAction = cloneActionSlot(bookmarkSlot, COPY_SLOT_ATTRIBUTE);
+      if (copyAction) {
+        customizeActionButton(
+          copyAction.button,
+          COPY_BUTTON_ATTRIBUTE,
+          "リンクをコピー",
+          replaceWithLinkIcon,
+          () => void copyPermalinkForTweet(tweet)
+        );
+        actionGroup.insertBefore(copyAction.slot, imageSlot || bookmarkSlot);
+      }
+    }
+
+    if (!imageSlot) {
+      const imageAction = cloneActionSlot(bookmarkSlot, IMAGE_SLOT_ATTRIBUTE);
+      if (imageAction) {
+        customizeActionButton(
+          imageAction.button,
+          IMAGE_BUTTON_ATTRIBUTE,
+          "添付画像をコピー",
+          replaceWithImageIcon,
+          () => void copyAttachedImages(tweet)
+        );
+        actionGroup.insertBefore(imageAction.slot, bookmarkSlot);
+        imageSlot = imageAction.slot;
+      }
+    }
+  }
+
+  function addCopyButtons(root = document) {
+    const tweets = [];
+    if (root instanceof Element && root.matches(TWEET_SELECTOR)) {
+      tweets.push(root);
+    }
+    tweets.push(...root.querySelectorAll(TWEET_SELECTOR));
+
+    for (const tweet of tweets) {
+      addCopyButton(tweet);
+    }
+  }
+
+  let copyButtonUpdateQueued = false;
+  function scheduleCopyButtonUpdate() {
+    if (copyButtonUpdateQueued) {
+      return;
+    }
+
+    copyButtonUpdateQueued = true;
+    window.requestAnimationFrame(() => {
+      copyButtonUpdateQueued = false;
+      addCopyButtons();
+    });
+  }
+
+  function startCopyButtonObserver() {
+    addCopyButtons();
+    const observer = new MutationObserver(scheduleCopyButtonUpdate);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true
+    });
   }
 
   window.addEventListener(
@@ -511,4 +715,12 @@
     },
     true
   );
+
+  if (document.body) {
+    startCopyButtonObserver();
+  } else {
+    window.addEventListener("DOMContentLoaded", startCopyButtonObserver, {
+      once: true
+    });
+  }
 })();
