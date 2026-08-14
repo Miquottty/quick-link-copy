@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Quick Link Copy for X",
+  "version": "1.0.0",
+  "description": "Press C to copy the permalink of the post selected with J/K on X.",
+  "permissions": [
+    "clipboardWrite"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://x.com/*",
+        "https://*.x.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
