@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quick Link Copy for X",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Copy the permalink or attached images of the post selected with J/K on X.",
   "permissions": [
     "clipboardWrite"

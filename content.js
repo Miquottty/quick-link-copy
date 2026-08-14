@@ -156,11 +156,11 @@
     });
   }
 
-  function largeImageUrl(source) {
+  function originalImageUrl(source) {
     const url = new URL(source, location.origin);
     url.protocol = "https:";
     url.hostname = "pbs.twimg.com";
-    url.searchParams.set("name", "large");
+    url.searchParams.set("name", "orig");
     return url.href;
   }
 
@@ -168,7 +168,7 @@
     const items = images.map((image) => {
       const rect = image.getBoundingClientRect();
       return {
-        url: largeImageUrl(image.currentSrc || image.src),
+        url: originalImageUrl(image.currentSrc || image.src),
         left: rect.left,
         top: rect.top,
         width: rect.width,
@@ -294,6 +294,39 @@
     });
   }
 
+  async function writeCanvasToClipboard(canvas) {
+    const png = await canvasToPng(canvas);
+    await navigator.clipboard.write([
+      new ClipboardItem({ "image/png": png })
+    ]);
+  }
+
+  async function copySingleImage(image) {
+    const bitmap = await loadImageBitmap(originalImageUrl(image.currentSrc || image.src));
+
+    try {
+      const scale = Math.min(
+        1,
+        MAX_CANVAS_SIZE / bitmap.width,
+        MAX_CANVAS_SIZE / bitmap.height
+      );
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext("2d", { alpha: false });
+
+      if (!context) {
+        throw new Error("Failed to create a canvas context");
+      }
+
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      await writeCanvasToClipboard(canvas);
+      showToast(`添付画像を${canvas.width}×${canvas.height}pxでコピーしました`);
+    } finally {
+      bitmap.close();
+    }
+  }
+
   async function copyAttachedImages(tweet) {
     const images = attachedImageElements(tweet);
     if (images.length === 0) {
@@ -303,6 +336,18 @@
 
     if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
       showToast("このChromeでは画像コピーを利用できません", "error");
+      return;
+    }
+
+    showToast("元画像を準備しています…");
+
+    if (images.length === 1) {
+      try {
+        await copySingleImage(images[0]);
+      } catch (error) {
+        console.error("[Quick Link Copy] Failed to copy the attached image", error);
+        showToast("添付画像をコピーできませんでした", "error");
+      }
       return;
     }
 
@@ -325,8 +370,6 @@
       showToast("画像を作成できませんでした", "error");
       return;
     }
-
-    showToast("添付画像を準備しています…");
 
     try {
       context.fillStyle = getComputedStyle(tweet).backgroundColor || "#000000";
@@ -355,10 +398,7 @@
         throw new Error("No attached images could be loaded");
       }
 
-      const png = await canvasToPng(canvas);
-      await navigator.clipboard.write([
-        new ClipboardItem({ "image/png": png })
-      ]);
+      await writeCanvasToClipboard(canvas);
       showToast(
         images.length > 1
           ? `${drawnImages}枚の添付画像をコピーしました`
