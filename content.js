@@ -1,10 +1,14 @@
 (() => {
   "use strict";
 
-  const TWEET_SELECTOR = 'article[data-testid="tweet"]';
-  const PHOTO_SELECTOR = '[data-testid="tweetPhoto"] img[src]';
+  // X serves a redesigned DOM without data-testid attributes. The legacy
+  // selectors are kept for sessions that still receive the previous markup.
+  // Quoted posts are separate navigation stops, so they count as posts too.
+  const TWEET_SELECTOR =
+    ':is([data-navigation-stop]:has(> article), [data-slot="embedded-tweet-frame"], article[data-testid="tweet"])';
+  const PHOTO_SELECTOR = 'img[src*="pbs.twimg.com/media/"]';
   const BOOKMARK_SELECTOR =
-    'button[data-testid="bookmark"], button[data-testid="removeBookmark"]';
+    '[data-engagement-action="bookmark"] button, button[data-testid="bookmark"], button[data-testid="removeBookmark"]';
   const COPY_BUTTON_ATTRIBUTE = "data-quick-link-copy-button";
   const COPY_SLOT_ATTRIBUTE = "data-quick-link-copy-slot";
   const IMAGE_BUTTON_ATTRIBUTE = "data-quick-link-copy-image-button";
@@ -78,33 +82,43 @@
     return null;
   }
 
+  function parseStatusUrl(value) {
+    try {
+      const { pathname } = new URL(value, location.origin);
+      const match = pathname.match(STATUS_PATH_PATTERN);
+      return match
+        ? { username: match[1], statusId: match[2], isExact: match[0] === pathname }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   function permalinkFromTweet(tweet) {
-    const timestampLinks = Array.from(tweet.querySelectorAll("a[href]"))
-      .filter((link) => link.querySelector("time"));
-    const remainingLinks = Array.from(tweet.querySelectorAll('a[href*="/status/"]'));
+    // Timeline posts carry their own permalink; the main post on a detail page
+    // does not, so fall back to the links inside it.
+    let status = parseStatusUrl(tweet.getAttribute("data-href") || "");
 
-    for (const link of [...timestampLinks, ...remainingLinks]) {
-      if (link.closest(TWEET_SELECTOR) !== tweet) {
-        continue;
-      }
+    if (!status) {
+      const links = Array.from(tweet.querySelectorAll('a[href*="/status/"]'))
+        .filter((link) => link.closest(TWEET_SELECTOR) === tweet)
+        .map((link) => ({
+          ...parseStatusUrl(link.href),
+          hasTime: Boolean(link.querySelector("time"))
+        }))
+        .filter((link) => link.statusId);
+      const pageStatusId = parseStatusUrl(location.href)?.statusId;
 
-      let url;
-      try {
-        url = new URL(link.href, location.origin);
-      } catch {
-        continue;
-      }
-
-      const match = url.pathname.match(STATUS_PATH_PATTERN);
-      if (!match) {
-        continue;
-      }
-
-      const [, username, statusId] = match;
-      return `https://x.com/${username}/status/${statusId}`;
+      status =
+        links.find((link) => link.hasTime) ||
+        links.find((link) => link.statusId === pageStatusId) ||
+        links.find((link) => link.isExact) ||
+        links[0];
     }
 
-    return null;
+    return status
+      ? `https://x.com/${status.username}/status/${status.statusId}`
+      : null;
   }
 
   async function writeToClipboard(text) {
@@ -544,11 +558,20 @@
     button.removeAttribute("aria-expanded");
     button.removeAttribute("aria-haspopup");
     button.removeAttribute("aria-pressed");
+    button.removeAttribute("data-base-ui-tooltip-trigger");
     button.setAttribute(attribute, "");
     button.setAttribute("aria-label", label);
     button.setAttribute("title", label);
     button.setAttribute("type", "button");
     replaceIcon(button);
+    // Drop the bookmark count and the "bookmarked" color copied from the source.
+    // Keep the wrappers around the icon because they define its size.
+    let iconNode = button.querySelector("svg");
+    while (iconNode !== button) {
+      iconNode.parentElement.replaceChildren(iconNode);
+      iconNode = iconNode.parentElement;
+    }
+    button.classList.remove("text-brand");
 
     button.addEventListener("mousedown", (event) => {
       event.stopPropagation();
@@ -563,12 +586,11 @@
   function cloneActionSlot(bookmarkSlot, slotAttribute) {
     const slot = bookmarkSlot.cloneNode(true);
     slot.setAttribute(slotAttribute, "");
-    slot.querySelectorAll("[data-testid]").forEach((element) => {
+    for (const element of [slot, ...slot.querySelectorAll("*")]) {
       element.removeAttribute("data-testid");
-    });
-    slot.querySelectorAll("[id]").forEach((element) => {
+      element.removeAttribute("data-engagement-action");
       element.removeAttribute("id");
-    });
+    }
 
     const button = slot.matches("button") ? slot : slot.querySelector("button");
     return button ? { slot, button } : null;
@@ -593,14 +615,16 @@
       return;
     }
 
+    // Climb to the outermost wrapper holding only the bookmark button. X may
+    // nest it together with the share button inside one action group child.
     let bookmarkSlot = bookmarkButton;
-    while (bookmarkSlot.parentElement && bookmarkSlot.parentElement !== actionGroup) {
+    while (
+      bookmarkSlot.parentElement !== actionGroup &&
+      bookmarkSlot.parentElement.querySelectorAll("button").length === 1
+    ) {
       bookmarkSlot = bookmarkSlot.parentElement;
     }
-
-    if (bookmarkSlot.parentElement !== actionGroup) {
-      return;
-    }
+    const slotParent = bookmarkSlot.parentElement;
 
     let imageSlot = ownSlot(tweet, IMAGE_SLOT_ATTRIBUTE);
     if (!ownSlot(tweet, COPY_SLOT_ATTRIBUTE)) {
@@ -613,7 +637,7 @@
           replaceWithLinkIcon,
           () => void copyPermalinkForTweet(tweet)
         );
-        actionGroup.insertBefore(copyAction.slot, imageSlot || bookmarkSlot);
+        slotParent.insertBefore(copyAction.slot, imageSlot || bookmarkSlot);
       }
     }
 
@@ -627,7 +651,7 @@
           replaceWithImageIcon,
           () => void copyAttachedImages(tweet)
         );
-        actionGroup.insertBefore(imageAction.slot, bookmarkSlot);
+        slotParent.insertBefore(imageAction.slot, bookmarkSlot);
         imageSlot = imageAction.slot;
       }
     }
